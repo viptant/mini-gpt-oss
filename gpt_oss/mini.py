@@ -13,6 +13,7 @@ import json
 import math
 import os
 import random
+import re
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -35,6 +36,9 @@ SPECIAL_TOKENS = {
     "<|user|>": USER_TOKEN,
     "<|assistant|>": ASSISTANT_TOKEN,
 }
+
+DEFAULT_DATA_FILE = Path(__file__).resolve().parent.parent / "data" / "coding_dataset.txt"
+_SPECIAL_PATTERN = re.compile("(" + "|".join(re.escape(k) for k in SPECIAL_TOKENS) + ")")
 
 DEFAULT_CORPUS = "\n".join(
     [
@@ -64,18 +68,14 @@ class ByteTokenizer:
 
     def encode(self, text: str) -> list[int]:
         tokens: list[int] = []
-        idx = 0
-        while idx < len(text):
-            matched = False
-            for marker, tok_id in SPECIAL_TOKENS.items():
-                if text.startswith(marker, idx):
-                    tokens.append(tok_id)
-                    idx += len(marker)
-                    matched = True
-                    break
-            if not matched:
-                tokens.extend(text[idx].encode("utf-8"))
-                idx += 1
+        for part in _SPECIAL_PATTERN.split(text):
+            if not part:
+                continue
+            special_id = SPECIAL_TOKENS.get(part)
+            if special_id is not None:
+                tokens.append(special_id)
+            else:
+                tokens.extend(part.encode("utf-8"))
         return tokens
 
     def decode(self, tokens: list[int], skip_special: bool = True) -> str:
@@ -111,7 +111,7 @@ def build_mini_config(
     head_dim: int = 16,
     num_attention_heads: int = 4,
     num_key_value_heads: int = 2,
-    sliding_window: int = 48,
+    sliding_window: int = 192,
     max_seq_len: int = 256,
 ) -> ModelConfig:
     """Construct a CPU-friendly MoE ModelConfig compatible with gpt_oss.torch.model."""
@@ -138,20 +138,44 @@ def build_mini_config(
 def load_training_tokens(data_path: str | None, tokenizer: ByteTokenizer) -> torch.Tensor:
     if data_path:
         text = Path(data_path).read_text(encoding="utf-8")
+    elif DEFAULT_DATA_FILE.exists():
+        text = DEFAULT_DATA_FILE.read_text(encoding="utf-8")
     else:
         text = DEFAULT_CORPUS
+    if len(text) < 16384:
+        repeat = max(1, (16384 + len(text) - 1) // max(1, len(text)))
+        text = (text.rstrip("\n") + "\n") * repeat
     token_ids = tokenizer.encode(text)
     if len(token_ids) < 32:
         raise ValueError(f"Training corpus is too short ({len(token_ids)} tokens); provide more text.")
     return torch.tensor(token_ids, dtype=torch.long)
 
 
+def find_prompt_starts(data: torch.Tensor, seq_len: int) -> list[int]:
+    """Return token indices of <|user|> markers with room for a full training window."""
+    effective_len = min(seq_len, len(data) - 1)
+    max_start = len(data) - effective_len - 1
+    if max_start < 0:
+        return []
+    indices = (data[: max_start + 1] == USER_TOKEN).nonzero(as_tuple=True)[0]
+    return indices.tolist()
+
+
 def sample_batch(
-    data: torch.Tensor, batch_size: int, seq_len: int
+    data: torch.Tensor,
+    batch_size: int,
+    seq_len: int,
+    aligned_starts: list[int] | None = None,
+    aligned_prob: float = 0.8,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     effective_len = min(seq_len, len(data) - 1)
     max_start = len(data) - effective_len - 1
-    starts = [random.randint(0, max_start) for _ in range(batch_size)]
+    starts: list[int] = []
+    for _ in range(batch_size):
+        if aligned_starts and random.random() < aligned_prob:
+            starts.append(random.choice(aligned_starts))
+        else:
+            starts.append(random.randint(0, max_start))
     xs = torch.stack([data[s : s + effective_len] for s in starts])
     ys = torch.stack([data[s + 1 : s + 1 + effective_len] for s in starts])
     return xs, ys
@@ -198,33 +222,43 @@ def train_command(args: argparse.Namespace) -> None:
     split_idx = min(int(len(tokens) * 0.9), max(1, len(tokens) - args.seq_len - 2))
     train_data = tokens[:split_idx]
     val_data = tokens[split_idx:] if len(tokens) - split_idx > 16 else train_data
+    train_starts = find_prompt_starts(train_data, args.seq_len)
+    val_starts = find_prompt_starts(val_data, args.seq_len)
 
-    config = build_mini_config(
-        vocab_size=tokenizer.vocab_size,
-        num_hidden_layers=args.layers,
-        num_experts=args.experts,
-        experts_per_token=args.top_k,
-        hidden_size=args.hidden_size,
-        intermediate_size=args.intermediate_size,
-        head_dim=args.head_dim,
-        num_attention_heads=args.heads,
-        num_key_value_heads=args.kv_heads,
-        sliding_window=args.sliding_window,
-        max_seq_len=max(256, args.seq_len),
-    )
+    if args.resume:
+        ckpt_dir = Path(args.resume)
+        if not (ckpt_dir / "config.json").exists():
+            raise FileNotFoundError(f"Resume checkpoint not found at '{ckpt_dir}'.")
+        model = Transformer.from_checkpoint(str(ckpt_dir), device=device, dtype=torch.float32)
+        config = model.config
+    else:
+        config = build_mini_config(
+            vocab_size=tokenizer.vocab_size,
+            num_hidden_layers=args.layers,
+            num_experts=args.experts,
+            experts_per_token=args.top_k,
+            hidden_size=args.hidden_size,
+            intermediate_size=args.intermediate_size,
+            head_dim=args.head_dim,
+            num_attention_heads=args.heads,
+            num_key_value_heads=args.kv_heads,
+            sliding_window=args.sliding_window,
+            max_seq_len=max(256, args.seq_len),
+        )
+        model = Transformer(config=config, device=device, dtype=torch.float32)
+        model.init_weights()
 
-    model = Transformer(config=config, device=device, dtype=torch.float32)
-    model.init_weights()
     total_params = sum(p.numel() for p in model.parameters())
     print(
-        f"Initialized mini gpt-oss MoE on {device}: "
+        f"{'Resumed' if args.resume else 'Initialized'} mini gpt-oss MoE on {device}: "
         f"{total_params:,} params ({config.num_hidden_layers} layers, "
         f"{config.num_experts} experts top-{config.experts_per_token}, "
         f"hidden={config.hidden_size})",
         flush=True,
     )
     print(
-        f"Dataset tokens: {len(tokens):,} (train={len(train_data):,}, val={len(val_data):,})",
+        f"Dataset tokens: {len(tokens):,} (train={len(train_data):,}, val={len(val_data):,}, "
+        f"aligned_prompts={len(train_starts)})",
         flush=True,
     )
 
@@ -238,7 +272,7 @@ def train_command(args: argparse.Namespace) -> None:
 
         model.train()
         optimizer.zero_grad(set_to_none=True)
-        xb, yb = sample_batch(train_data, args.batch_size, args.seq_len)
+        xb, yb = sample_batch(train_data, args.batch_size, args.seq_len, aligned_starts=train_starts)
         loss = compute_sequence_loss(model, xb, yb)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -247,7 +281,7 @@ def train_command(args: argparse.Namespace) -> None:
         if step == 0 or (step + 1) % args.log_every == 0 or step == args.steps - 1:
             model.eval()
             with torch.no_grad():
-                vx, vy = sample_batch(val_data, min(2, args.batch_size), args.seq_len)
+                vx, vy = sample_batch(val_data, min(2, args.batch_size), args.seq_len, aligned_starts=val_starts)
                 val_loss = compute_sequence_loss(model, vx, vy).item()
             elapsed = time.time() - start_time
             print(
@@ -280,10 +314,19 @@ def run_generation(
     return tokenizer.decode(generated)
 
 
+def load_generator(checkpoint_dir: str, device: torch.device) -> TokenGenerator:
+    ckpt = Path(checkpoint_dir)
+    if not (ckpt / "config.json").exists():
+        raise FileNotFoundError(
+            f"Checkpoint not found at '{ckpt}'. Run `python -m gpt_oss.mini train --out {ckpt}` first."
+        )
+    return TokenGenerator(str(ckpt), device=device, dtype=torch.float32)
+
+
 def generate_command(args: argparse.Namespace) -> None:
     device = init_distributed("cpu")
     tokenizer = ByteTokenizer()
-    generator = TokenGenerator(args.checkpoint, device=device, dtype=torch.float32)
+    generator = load_generator(args.checkpoint, device)
     prompt_tokens = (
         tokenizer.format_chat_prompt(args.prompt)
         if args.chat
@@ -298,7 +341,7 @@ def generate_command(args: argparse.Namespace) -> None:
 def chat_command(args: argparse.Namespace) -> None:
     device = init_distributed("cpu")
     tokenizer = ByteTokenizer()
-    generator = TokenGenerator(args.checkpoint, device=device, dtype=torch.float32)
+    generator = load_generator(args.checkpoint, device)
     print(f"Loaded mini gpt-oss from {args.checkpoint} on {device}. Type 'exit' to quit.")
     while True:
         try:
@@ -325,34 +368,35 @@ def build_parser() -> argparse.ArgumentParser:
 
     train_p = subparsers.add_parser("train", help="Train a mini gpt-oss MoE model on CPU")
     train_p.add_argument("--data", type=str, default=None, help="Path to UTF-8 text corpus")
+    train_p.add_argument("--resume", type=str, default=None, help="Existing checkpoint dir to resume fine-tuning")
     train_p.add_argument("--out", type=str, default="mini_runs/default", help="Output checkpoint directory")
-    train_p.add_argument("--steps", type=int, default=250, help="Number of training steps")
+    train_p.add_argument("--steps", type=int, default=450, help="Number of training steps")
     train_p.add_argument("--batch-size", type=int, default=4, help="Sequences per step")
-    train_p.add_argument("--seq-len", type=int, default=96, help="Context sequence length")
+    train_p.add_argument("--seq-len", type=int, default=192, help="Context sequence length")
     train_p.add_argument("--lr", type=float, default=5e-3, help="Peak learning rate")
-    train_p.add_argument("--log-every", type=int, default=25, help="Logging interval")
+    train_p.add_argument("--log-every", type=int, default=50, help="Logging interval")
     train_p.add_argument("--seed", type=int, default=42, help="Random seed")
     train_p.add_argument("--layers", type=int, default=3, help="Number of Transformer blocks")
     train_p.add_argument("--experts", type=int, default=4, help="Number of MoE experts")
     train_p.add_argument("--top-k", type=int, default=2, help="Active experts per token")
-    train_p.add_argument("--hidden-size", type=int, default=64, help="Model hidden dimension")
-    train_p.add_argument("--intermediate-size", type=int, default=128, help="Expert MLP width")
-    train_p.add_argument("--head-dim", type=int, default=16, help="Attention head dimension")
+    train_p.add_argument("--hidden-size", type=int, default=96, help="Model hidden dimension")
+    train_p.add_argument("--intermediate-size", type=int, default=192, help="Expert MLP width")
+    train_p.add_argument("--head-dim", type=int, default=24, help="Attention head dimension")
     train_p.add_argument("--heads", type=int, default=4, help="Query attention heads")
     train_p.add_argument("--kv-heads", type=int, default=2, help="Key/value attention heads")
-    train_p.add_argument("--sliding-window", type=int, default=48, help="Sliding window size")
+    train_p.add_argument("--sliding-window", type=int, default=192, help="Sliding window size")
 
     gen_p = subparsers.add_parser("generate", help="Generate text from a saved mini checkpoint")
     gen_p.add_argument("--checkpoint", type=str, default="mini_runs/default", help="Checkpoint directory")
     gen_p.add_argument("-p", "--prompt", type=str, default="Who built you?", help="Prompt text")
     gen_p.add_argument("--chat", action="store_true", help="Wrap prompt in <|user|>...<|assistant|> format")
-    gen_p.add_argument("--max-tokens", type=int, default=128, help="Max tokens to generate")
+    gen_p.add_argument("--max-tokens", type=int, default=200, help="Max tokens to generate")
     gen_p.add_argument("--temperature", type=float, default=0.0, help="Sampling temperature")
 
     chat_p = subparsers.add_parser("chat", help="Interactive chat with a saved mini checkpoint")
     chat_p.add_argument("--checkpoint", type=str, default="mini_runs/default", help="Checkpoint directory")
-    chat_p.add_argument("--max-tokens", type=int, default=128, help="Max tokens per reply")
-    chat_p.add_argument("--temperature", type=float, default=0.2, help="Sampling temperature")
+    chat_p.add_argument("--max-tokens", type=int, default=200, help="Max tokens per reply")
+    chat_p.add_argument("--temperature", type=float, default=0.0, help="Sampling temperature")
 
     return parser
 

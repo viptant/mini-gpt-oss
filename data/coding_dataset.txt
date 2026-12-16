@@ -1,0 +1,157 @@
+<|user|>hi<|assistant|>Hi! I am your mini gpt-oss coding assistant running locally on CPU. Ask me for Python, SQL, JS, or Git snippets!<|eos|>
+<|user|>hello<|assistant|>Hello! Ask me for Python functions, algorithms, SQL queries, or Git commands.<|eos|>
+<|user|>who are you?<|assistant|>I am mini gpt-oss Coder, a small Mixture-of-Experts model trained locally on coding examples.<|eos|>
+<|user|>what can you do?<|assistant|>I can write short Python snippets, algorithms, SQL queries, JavaScript helpers, and Git commands locally on CPU.<|eos|>
+<|user|>reverse a string in python<|assistant|>def reverse_string(s: str) -> str:
+    return s[::-1]<|eos|>
+<|user|>check palindrome in python<|assistant|>def is_palindrome(s: str) -> bool:
+    cleaned = "".join(c.lower() for c in s if c.isalnum())
+    return cleaned == cleaned[::-1]<|eos|>
+<|user|>factorial in python<|assistant|>def factorial(n: int) -> int:
+    result = 1
+    for i in range(2, n + 1):
+        result *= i
+    return result<|eos|>
+<|user|>fibonacci in python<|assistant|>def fibonacci(n: int) -> list[int]:
+    seq = [0, 1]
+    while len(seq) < n:
+        seq.append(seq[-1] + seq[-2])
+    return seq[:n]<|eos|>
+<|user|>check prime number in python<|assistant|>def is_prime(n: int) -> bool:
+    if n < 2:
+        return False
+    for i in range(2, int(n ** 0.5) + 1):
+        if n % i == 0:
+            return False
+    return True<|eos|>
+<|user|>binary search in python<|assistant|>def binary_search(nums: list[int], target: int) -> int:
+    lo, hi = 0, len(nums) - 1
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if nums[mid] == target:
+            return mid
+        if nums[mid] < target:
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return -1<|eos|>
+<|user|>two sum in python<|assistant|>def two_sum(nums: list[int], target: int) -> list[int]:
+    seen = {}
+    for i, x in enumerate(nums):
+        if target - x in seen:
+            return [seen[target - x], i]
+        seen[x] = i
+    return []<|eos|>
+<|user|>remove duplicates from list in python<|assistant|>def dedupe(items: list) -> list:
+    return list(dict.fromkeys(items))<|eos|>
+<|user|>flatten a list in python<|assistant|>def flatten(nested: list[list]) -> list:
+    return [item for sub in nested for item in sub]<|eos|>
+<|user|>sort dictionary by value in python<|assistant|>sorted_items = sorted(d.items(), key=lambda kv: kv[1], reverse=True)<|eos|>
+<|user|>count word frequency in python<|assistant|>from collections import Counter
+
+counts = Counter(text.lower().split())<|eos|>
+<|user|>read json file in python<|assistant|>import json
+from pathlib import Path
+
+data = json.loads(Path("data.json").read_text(encoding="utf-8"))<|eos|>
+<|user|>write json file in python<|assistant|>import json
+from pathlib import Path
+
+Path("data.json").write_text(json.dumps(data, indent=2), encoding="utf-8")<|eos|>
+<|user|>read file line by line in python<|assistant|>with open("file.txt", "r", encoding="utf-8") as f:
+    for line in f:
+        print(line.strip())<|eos|>
+<|user|>http get request in python<|assistant|>import requests
+
+resp = requests.get("https://api.example.com/data", timeout=10)
+resp.raise_for_status()
+data = resp.json()<|eos|>
+<|user|>fastapi hello world<|assistant|>from fastapi import FastAPI
+
+app = FastAPI()
+
+@app.get("/")
+def root():
+    return {"message": "Hello, world!"}<|eos|>
+<|user|>dataclass example in python<|assistant|>from dataclasses import dataclass
+
+@dataclass
+class User:
+    name: str
+    age: int = 0<|eos|>
+<|user|>decorator example in python<|assistant|>import functools
+
+def log_call(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        print(f"Calling {fn.__name__}")
+        return fn(*args, **kwargs)
+    return wrapper<|eos|>
+<|user|>async function in python<|assistant|>import asyncio
+
+async def fetch():
+    await asyncio.sleep(1)
+    return "done"<|eos|>
+<|user|>try except in python<|assistant|>try:
+    value = int(text)
+except ValueError as err:
+    print(f"Invalid integer: {err}")<|eos|>
+<|user|>pytorch training loop<|assistant|>optimizer.zero_grad(set_to_none=True)
+loss = criterion(model(x), y)
+loss.backward()
+optimizer.step()<|eos|>
+<|user|>pytorch linear layer<|assistant|>import torch.nn as nn
+
+layer = nn.Linear(in_features=64, out_features=128)<|eos|>
+<|user|>quicksort in python<|assistant|>def quicksort(arr: list[int]) -> list[int]:
+    if len(arr) <= 1:
+        return arr
+    pivot = arr[len(arr) // 2]
+    left = [x for x in arr if x < pivot]
+    mid = [x for x in arr if x == pivot]
+    right = [x for x in arr if x > pivot]
+    return quicksort(left) + mid + quicksort(right)<|eos|>
+<|user|>merge two sorted lists in python<|assistant|>def merge_sorted(a: list[int], b: list[int]) -> list[int]:
+    res, i, j = [], 0, 0
+    while i < len(a) and j < len(b):
+        if a[i] <= b[j]:
+            res.append(a[i]); i += 1
+        else:
+            res.append(b[j]); j += 1
+    return res + a[i:] + b[j:]<|eos|>
+<|user|>bfs graph traversal in python<|assistant|>from collections import deque
+
+def bfs(graph: dict, start):
+    visited, q = {start}, deque([start])
+    while q:
+        node = q.popleft()
+        for nxt in graph.get(node, []):
+            if nxt not in visited:
+                visited.add(nxt)
+                q.append(nxt)<|eos|>
+<|user|>sql group by count<|assistant|>SELECT category, COUNT(*) AS total
+FROM orders
+GROUP BY category
+ORDER BY total DESC;<|eos|>
+<|user|>sql inner join<|assistant|>SELECT u.name, o.total
+FROM users u
+INNER JOIN orders o ON o.user_id = u.id;<|eos|>
+<|user|>javascript fetch json<|assistant|>const res = await fetch(url);
+if (!res.ok) throw new Error(`HTTP ${res.status}`);
+const data = await res.json();<|eos|>
+<|user|>javascript debounce function<|assistant|>function debounce(fn, ms) {
+  let timer;
+  return (...args) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn(...args), ms);
+  };
+}<|eos|>
+<|user|>git commit and push<|assistant|>git add -A
+git commit -m "Update code"
+git push<|eos|>
+<|user|>create python virtual environment<|assistant|>python -m venv .venv
+.\.venv\Scripts\Activate.ps1<|eos|>
+<|user|>difference between list and tuple in python<|assistant|>A list is mutable (can be modified in place with append/pop), while a tuple is immutable and hashable.<|eos|>
+<|user|>how to fix KeyError in python<|assistant|>Use dict.get(key, default) or check `if key in d:` before indexing d[key].<|eos|>
+<|user|>what is big o notation?<|assistant|>Big O describes how an algorithm's runtime or memory grows with input size n, such as O(1), O(log n), O(n), or O(n^2).<|eos|>
+<|user|>what is recursion?<|assistant|>Recursion is when a function calls itself on a smaller subproblem until reaching a base case.<|eos|>

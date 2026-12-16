@@ -165,9 +165,9 @@ def sdpa(Q, K, V, S, sm_scale, sliding_window=0):
         )
     QK = torch.einsum("qhmd,khmd->hmqk", Q, K)
     QK = QK * sm_scale + mask[None, None, :, :]
-    QK = torch.cat([QK, S], dim=-1)
+    QK = torch.cat([QK, S.to(QK.dtype)], dim=-1)
     W = torch.softmax(QK, dim=-1)
-    W = W[..., :-1]
+    W = W[..., :-1].to(V.dtype)
     attn = torch.einsum("hmqk,khmd->qhmd", W, V)
     return attn.reshape(n_tokens, -1)
 
@@ -318,21 +318,21 @@ class MLPBlock(torch.nn.Module):
         expert_indices = experts.indices
 
         # MLP #1
-        mlp1_weight = self.mlp1_weight[expert_indices, ...]
-        mlp1_bias = self.mlp1_bias[expert_indices, ...]
+        mlp1_weight = self.mlp1_weight[expert_indices, ...].to(t.dtype)
+        mlp1_bias = self.mlp1_bias[expert_indices, ...].to(t.dtype)
         t = torch.einsum("beck,bk->bec", mlp1_weight, t) + mlp1_bias
         t = swiglu(t, limit=self.swiglu_limit)
 
         # MLP #2
-        mlp2_weight = self.mlp2_weight[expert_indices, ...]
-        mlp2_bias = self.mlp2_bias[expert_indices, ...]
+        mlp2_weight = self.mlp2_weight[expert_indices, ...].to(t.dtype)
+        mlp2_bias = self.mlp2_bias[expert_indices, ...].to(t.dtype)
         t = torch.einsum("beck,bek->bec", mlp2_weight, t)
         if self.world_size > 1:
             dist.all_reduce(t, op=dist.ReduceOp.SUM)
         t = t + mlp2_bias
 
         # Weighted sum of experts
-        t = torch.einsum("bec,be->bc", t, expert_weights)
+        t = torch.einsum("bec,be->bc", t, expert_weights.to(t.dtype))
 
         return x + t
 
@@ -366,6 +366,7 @@ class Transformer(torch.nn.Module):
         super().__init__()
         self.config = config
         self.dtype = dtype
+        self.gradient_checkpointing = False
         self.embedding = torch.nn.Embedding(
             config.vocab_size, config.hidden_size, device=device, dtype=dtype
         )
@@ -410,7 +411,10 @@ class Transformer(torch.nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = self.embedding(x)
         for block in self.block:
-            x = block(x)
+            if self.gradient_checkpointing and self.training:
+                x = torch.utils.checkpoint.checkpoint(block, x, use_reentrant=False)
+            else:
+                x = block(x)
         x = self.norm(x)
         x = self.unembedding(x)
         return x

@@ -7,3 +7,4 @@ node_modules/
 *.log
 .venv/
 mini_runs/
+runs/
